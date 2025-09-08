@@ -78,18 +78,30 @@ type fileDecryptor struct {
 // NewFileDecryptor constructs a decryptor from the provided configuration of properties, cipher and key metadata. Using the provided memory allocator or
 // the default allocator if one isn't provided.
 func NewFileDecryptor(props *parquet.FileDecryptionProperties, fileAad string, alg parquet.Cipher, keymetadata string, mem memory.Allocator) FileDecryptor {
-	if mem == nil {
-		mem = memory.DefaultAllocator
-	}
-	return &fileDecryptor{
-		fileAad:           fileAad,
-		props:             props,
-		alg:               alg,
-		footerKeyMetadata: keymetadata,
-		mem:               mem,
-		columnDataMap:     make(map[string]Decryptor),
-		columnMetaDataMap: make(map[string]Decryptor),
-	}
+    if mem == nil {
+        mem = memory.DefaultAllocator
+    }
+    // Determine final algorithm including block cipher selection.
+    // Mode is derived from the file metadata (alg AesGcm -> GCM, AesCtr -> CTR)
+    // Block cipher uses SM4 if props.UseSm4() is true.
+    finalAlg := alg
+    if props != nil && props.UseSm4() {
+        switch alg {
+        case parquet.AesGcm:
+            finalAlg = parquet.Sm4Gcm
+        case parquet.AesCtr:
+            finalAlg = parquet.Sm4Ctr
+        }
+    }
+    return &fileDecryptor{
+        fileAad:           fileAad,
+        props:             props,
+        alg:               finalAlg,
+        footerKeyMetadata: keymetadata,
+        mem:               mem,
+        columnDataMap:     make(map[string]Decryptor),
+        columnMetaDataMap: make(map[string]Decryptor),
+    }
 }
 
 func (d *fileDecryptor) FileAad() string                               { return d.fileAad }

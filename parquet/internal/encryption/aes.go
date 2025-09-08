@@ -21,15 +21,16 @@
 package encryption
 
 import (
-	"bytes"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/rand"
-	"encoding/binary"
-	"fmt"
-	"io"
+    "bytes"
+    "crypto/cipher"
+    "crypto/rand"
+    "encoding/binary"
+    "fmt"
+    "io"
 
-	"github.com/apache/arrow-go/v18/parquet"
+    "github.com/apache/arrow-go/v18/parquet"
+    "github.com/tjfoc/gmsm/sm4"
+    "crypto/aes"
 )
 
 // important constants for handling the aes encryption
@@ -59,23 +60,33 @@ const (
 )
 
 type aesEncryptor struct {
-	mode                int
-	ciphertextSizeDelta int
+    mode                int
+    ciphertextSizeDelta int
+    blockFactory        func([]byte) (cipher.Block, error)
 }
 
 // NewAesEncryptor constructs an encryptor for the passed in cipher and whether
 // or not it's being used to encrypt metadata.
 func NewAesEncryptor(alg parquet.Cipher, metadata bool) *aesEncryptor {
-	ret := &aesEncryptor{}
-	ret.ciphertextSizeDelta = bufferSizeLength + NonceLength
-	if metadata || alg == parquet.AesGcm {
-		ret.mode = gcmMode
-		ret.ciphertextSizeDelta += GcmTagLength
-	} else {
-		ret.mode = ctrMode
-	}
+    ret := &aesEncryptor{}
+    ret.ciphertextSizeDelta = bufferSizeLength + NonceLength
+    // Select mode based on metadata/mode and choose block cipher factory (AES or SM4)
+    if metadata || alg == parquet.AesGcm || alg == parquet.Sm4Gcm {
+        ret.mode = gcmMode
+        ret.ciphertextSizeDelta += GcmTagLength
+    } else {
+        ret.mode = ctrMode
+    }
 
-	return ret
+    switch alg {
+    case parquet.Sm4Gcm, parquet.Sm4Ctr:
+        ret.blockFactory = sm4.NewCipher
+    default:
+        // Default to AES for existing behavior
+        ret.blockFactory = aes.NewCipher
+    }
+
+    return ret
 }
 
 // CiphertextSizeDelta is the number of extra bytes that are part of the encrypted data
@@ -85,14 +96,14 @@ func (a *aesEncryptor) CiphertextSizeDelta() int { return a.ciphertextSizeDelta 
 // SignedFooterEncrypt writes the signature for the provided footer bytes using the given key, AAD and nonce.
 // It returns the number of bytes that were written to w.
 func (a *aesEncryptor) SignedFooterEncrypt(w io.Writer, footer, key, aad, nonce []byte) int {
-	if a.mode != gcmMode {
-		panic("must use AES GCM (metadata) encryptor")
-	}
+    if a.mode != gcmMode {
+        panic("must use AES GCM (metadata) encryptor")
+    }
 
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		panic(err)
-	}
+    block, err := a.blockFactory(key)
+    if err != nil {
+        panic(err)
+    }
 
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
@@ -119,10 +130,10 @@ func (a *aesEncryptor) SignedFooterEncrypt(w io.Writer, footer, key, aad, nonce 
 // Encrypt calculates the ciphertext for src with the given key and aad, then writes it to w.
 // Returns the total number of bytes written.
 func (a *aesEncryptor) Encrypt(w io.Writer, src, key, aad []byte) int {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		panic(err)
-	}
+    block, err := a.blockFactory(key)
+    if err != nil {
+        panic(err)
+    }
 
 	nonce := make([]byte, NonceLength)
 	rand.Read(nonce)
@@ -169,23 +180,31 @@ func (a *aesEncryptor) Encrypt(w io.Writer, src, key, aad []byte) int {
 }
 
 type aesDecryptor struct {
-	mode                int
-	ciphertextSizeDelta int
+    mode                int
+    ciphertextSizeDelta int
+    blockFactory        func([]byte) (cipher.Block, error)
 }
 
 // newAesDecryptor constructs and returns a decryptor for the given cipher type and whether or
 // not it is intended to be used for decrypting metadata.
 func newAesDecryptor(alg parquet.Cipher, metadata bool) *aesDecryptor {
-	ret := &aesDecryptor{}
-	ret.ciphertextSizeDelta = bufferSizeLength + NonceLength
-	if metadata || alg == parquet.AesGcm {
-		ret.mode = gcmMode
-		ret.ciphertextSizeDelta += GcmTagLength
-	} else {
-		ret.mode = ctrMode
-	}
+    ret := &aesDecryptor{}
+    ret.ciphertextSizeDelta = bufferSizeLength + NonceLength
+    if metadata || alg == parquet.AesGcm || alg == parquet.Sm4Gcm {
+        ret.mode = gcmMode
+        ret.ciphertextSizeDelta += GcmTagLength
+    } else {
+        ret.mode = ctrMode
+    }
 
-	return ret
+    switch alg {
+    case parquet.Sm4Gcm, parquet.Sm4Ctr:
+        ret.blockFactory = sm4.NewCipher
+    default:
+        ret.blockFactory = aes.NewCipher
+    }
+
+    return ret
 }
 
 // CiphertextSizeDelta is the number of bytes in the ciphertext that will not exist in the
@@ -195,10 +214,10 @@ func (a *aesDecryptor) CiphertextSizeDelta() int { return a.ciphertextSizeDelta 
 
 // DecryptFrom
 func (a *aesDecryptor) DecryptFrom(r io.Reader, key, aad []byte) []byte {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		panic(err)
-	}
+    block, err := a.blockFactory(key)
+    if err != nil {
+        panic(err)
+    }
 
 	var writtenCiphertextLen uint32
 	if err := binary.Read(r, binary.LittleEndian, &writtenCiphertextLen); err != nil {
@@ -242,10 +261,10 @@ func (a *aesDecryptor) DecryptFrom(r io.Reader, key, aad []byte) []byte {
 // Decrypt returns the plaintext version of the given ciphertext when decrypted
 // with the provided key and AAD security bytes.
 func (a *aesDecryptor) Decrypt(cipherText, key, aad []byte) []byte {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		panic(err)
-	}
+    block, err := a.blockFactory(key)
+    if err != nil {
+        panic(err)
+    }
 
 	writtenCiphertextLen := binary.LittleEndian.Uint32(cipherText)
 	cipherLen := writtenCiphertextLen + bufferSizeLength

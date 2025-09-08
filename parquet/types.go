@@ -206,8 +206,11 @@ func ColumnPathFromString(s string) ColumnPath {
 
 // constants for choosing the Aes Algorithm to use for encryption/decryption
 const (
-	AesGcm Cipher = iota
-	AesCtr
+    AesGcm Cipher = iota
+    AesCtr
+    // Additional ciphers: SM4 in GCM/CTR modes
+    Sm4Gcm
+    Sm4Ctr
 )
 
 // Constants for the parquet Version which governs which data types are allowed

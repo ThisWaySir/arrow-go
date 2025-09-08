@@ -41,6 +41,7 @@ require (
 	github.com/stretchr/testify v1.11.0
 	github.com/substrait-io/substrait-go/v4 v4.4.0
 	github.com/tidwall/sjson v1.2.5
+	github.com/tjfoc/gmsm v1.4.1
 	github.com/zeebo/xxh3 v1.0.2
 	golang.org/x/exp v0.0.0-20250408133849-7e4ce0ab07d0
 	golang.org/x/sync v0.16.0

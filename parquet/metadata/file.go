@@ -134,6 +134,31 @@ func (f *FileMetaDataBuilder) Snapshot() (*FileMetaData, error) {
 	createdBy := f.props.CreatedBy()
 	f.metadata.CreatedBy = &createdBy
 
+	// Attach vendor metadata to disambiguate block cipher where needed.
+	// The Parquet spec only encodes mode (GCM/CTR). When SM4 is used, record
+	// an explicit algorithm name so readers can detect it.
+	if encProps := f.props.FileEncryptionProperties(); encProps != nil {
+		algo := encProps.Algorithm()
+		var algoName string
+		switch algo.Algo {
+		case parquet.Sm4Gcm:
+			algoName = "SM4_GCM_V1"
+		case parquet.Sm4Ctr:
+			algoName = "SM4_GCM_CTR_V1"
+		case parquet.AesGcm:
+			algoName = "AES_GCM_V1"
+		case parquet.AesCtr:
+			algoName = "AES_GCM_CTR_V1"
+		}
+		if algoName != "" {
+			if f.kvmeta == nil {
+				f.kvmeta = NewKeyValueMetadata()
+			}
+			// Best-effort append, ignore errors since values are ASCII
+			_ = f.kvmeta.Append("parquet.encryption.algorithm_name", algoName)
+		}
+	}
+
 	// Users cannot set the `ColumnOrder` since we do not have user defined sort order
 	// in the spec yet.
 	//

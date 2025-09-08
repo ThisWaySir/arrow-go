@@ -271,13 +271,25 @@ func (f *Reader) handleAadPrefix(fileDecrypt *parquet.FileDecryptionProperties, 
 }
 
 func (f *Reader) parseMetaDataEncryptedFilePlaintextFooter(decryptProps *parquet.FileDecryptionProperties, data []byte) error {
-	if decryptProps != nil {
-		algo := f.metadata.EncryptionAlgorithm()
-		fileAad, err := f.handleAadPrefix(decryptProps, &algo)
-		if err != nil {
-			return err
-		}
-		f.fileDecryptor = encryption.NewFileDecryptor(decryptProps, fileAad, algo.Algo, string(f.metadata.GetFooterSigningKeyMetadata()), f.props.Allocator())
+    if decryptProps != nil {
+        algo := f.metadata.EncryptionAlgorithm()
+        // If writer recorded an explicit algorithm name in KV metadata,
+        // use it to disambiguate SM4 vs AES in plaintext footer mode.
+        if kv := f.metadata.KeyValueMetadata(); kv != nil {
+            if v := kv.FindValue("parquet.encryption.algorithm_name"); v != nil {
+                switch *v {
+                case "SM4_GCM_V1":
+                    algo.Algo = parquet.Sm4Gcm
+                case "SM4_GCM_CTR_V1":
+                    algo.Algo = parquet.Sm4Ctr
+                }
+            }
+        }
+        fileAad, err := f.handleAadPrefix(decryptProps, &algo)
+        if err != nil {
+            return err
+        }
+        f.fileDecryptor = encryption.NewFileDecryptor(decryptProps, fileAad, algo.Algo, string(f.metadata.GetFooterSigningKeyMetadata()), f.props.Allocator())
 		// set the InternalFileDecryptor in the metadata as well, as it's used
 		// for signature verification and for ColumnChunkMetaData creation.
 		f.metadata.FileDecryptor = f.fileDecryptor

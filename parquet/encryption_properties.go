@@ -231,36 +231,39 @@ type DecryptionKeyRetriever interface {
 // FileDecryptionProperties define the File Level configuration for decrypting a parquet file. Once constructed they are
 // read only.
 type FileDecryptionProperties struct {
-	footerKey                     string
-	aadPrefix                     string
-	checkPlaintextFooterIntegrity bool
-	plaintextAllowed              bool
-	utilized                      bool
-	columnDecryptProps            ColumnPathToDecryptionPropsMap
-	Verifier                      AADPrefixVerifier
-	KeyRetriever                  DecryptionKeyRetriever
+    footerKey                     string
+    aadPrefix                     string
+    checkPlaintextFooterIntegrity bool
+    plaintextAllowed              bool
+    utilized                      bool
+    columnDecryptProps            ColumnPathToDecryptionPropsMap
+    Verifier                      AADPrefixVerifier
+    KeyRetriever                  DecryptionKeyRetriever
+    // Use SM4 as the block cipher when decrypting (mode derives from file metadata)
+    useSm4                        bool
 }
 
 // NewFileDecryptionProperties takes in the options for constructing a new FileDecryptionProperties object, otherwise
 // it will use the default configuration which will check footer integrity of a plaintext footer for an encrypted file
 // for unencrypted parquet files, the decryption properties should not be set.
 func NewFileDecryptionProperties(opts ...FileDecryptionOption) *FileDecryptionProperties {
-	var cfg fileDecryptConfig
-	cfg.checkFooterIntegrity = DefaultCheckSignature
-	cfg.plaintextAllowed = DefaultAllowPlaintextFiles
-	for _, o := range opts {
-		o(&cfg)
-	}
-	return &FileDecryptionProperties{
-		Verifier:                      cfg.verifier,
-		footerKey:                     cfg.footerKey,
-		checkPlaintextFooterIntegrity: cfg.checkFooterIntegrity,
-		KeyRetriever:                  cfg.retriever,
-		aadPrefix:                     cfg.aadPrefix,
-		columnDecryptProps:            cfg.colDecrypt,
-		plaintextAllowed:              cfg.plaintextAllowed,
-		utilized:                      false,
-	}
+    var cfg fileDecryptConfig
+    cfg.checkFooterIntegrity = DefaultCheckSignature
+    cfg.plaintextAllowed = DefaultAllowPlaintextFiles
+    for _, o := range opts {
+        o(&cfg)
+    }
+    return &FileDecryptionProperties{
+        Verifier:                      cfg.verifier,
+        footerKey:                     cfg.footerKey,
+        checkPlaintextFooterIntegrity: cfg.checkFooterIntegrity,
+        KeyRetriever:                  cfg.retriever,
+        aadPrefix:                     cfg.aadPrefix,
+        columnDecryptProps:            cfg.colDecrypt,
+        plaintextAllowed:              cfg.plaintextAllowed,
+        utilized:                      false,
+        useSm4:                        cfg.useSm4,
+    }
 }
 
 // ColumnKey returns the key to be used for decrypting the provided column.
@@ -313,34 +316,36 @@ func (fd *FileDecryptionProperties) WipeOutDecryptionKeys() {
 
 // Clone returns a new instance of these properties, changing the prefix if set (keeping the same prefix if left empty)
 func (fd *FileDecryptionProperties) Clone(newAadPrefix string) *FileDecryptionProperties {
-	keyCopy := fd.footerKey
-	colDecryptMapCopy := make(ColumnPathToDecryptionPropsMap)
-	for k, v := range fd.columnDecryptProps {
-		colDecryptMapCopy[k] = v.Clone()
-	}
-	if newAadPrefix == "" {
-		newAadPrefix = fd.aadPrefix
-	}
-	return &FileDecryptionProperties{
-		footerKey:                     keyCopy,
-		KeyRetriever:                  fd.KeyRetriever,
-		checkPlaintextFooterIntegrity: fd.checkPlaintextFooterIntegrity,
-		Verifier:                      fd.Verifier,
-		columnDecryptProps:            colDecryptMapCopy,
-		aadPrefix:                     newAadPrefix,
-		plaintextAllowed:              fd.plaintextAllowed,
-		utilized:                      false,
-	}
+    keyCopy := fd.footerKey
+    colDecryptMapCopy := make(ColumnPathToDecryptionPropsMap)
+    for k, v := range fd.columnDecryptProps {
+        colDecryptMapCopy[k] = v.Clone()
+    }
+    if newAadPrefix == "" {
+        newAadPrefix = fd.aadPrefix
+    }
+    return &FileDecryptionProperties{
+        footerKey:                     keyCopy,
+        KeyRetriever:                  fd.KeyRetriever,
+        checkPlaintextFooterIntegrity: fd.checkPlaintextFooterIntegrity,
+        Verifier:                      fd.Verifier,
+        columnDecryptProps:            colDecryptMapCopy,
+        aadPrefix:                     newAadPrefix,
+        plaintextAllowed:              fd.plaintextAllowed,
+        utilized:                      false,
+        useSm4:                        fd.useSm4,
+    }
 }
 
 type fileDecryptConfig struct {
-	footerKey            string
-	aadPrefix            string
-	verifier             AADPrefixVerifier
-	colDecrypt           ColumnPathToDecryptionPropsMap
-	retriever            DecryptionKeyRetriever
-	checkFooterIntegrity bool
-	plaintextAllowed     bool
+    footerKey            string
+    aadPrefix            string
+    verifier             AADPrefixVerifier
+    colDecrypt           ColumnPathToDecryptionPropsMap
+    retriever            DecryptionKeyRetriever
+    checkFooterIntegrity bool
+    plaintextAllowed     bool
+    useSm4               bool
 }
 
 // FileDecryptionOption is how to supply options to constructing a new FileDecryptionProperties instance.
@@ -457,22 +462,22 @@ type Algorithm struct {
 
 // ToThrift returns an instance to be used for serializing when writing a file.
 func (e Algorithm) ToThrift() *format.EncryptionAlgorithm {
-	if e.Algo == AesGcm {
-		return &format.EncryptionAlgorithm{
-			AES_GCM_V1: &format.AesGcmV1{
-				AadPrefix:       e.Aad.AadPrefix,
-				AadFileUnique:   e.Aad.AadFileUnique,
-				SupplyAadPrefix: &e.Aad.SupplyAadPrefix,
-			},
-		}
-	}
-	return &format.EncryptionAlgorithm{
-		AES_GCM_CTR_V1: &format.AesGcmCtrV1{
-			AadPrefix:       e.Aad.AadPrefix,
-			AadFileUnique:   e.Aad.AadFileUnique,
-			SupplyAadPrefix: &e.Aad.SupplyAadPrefix,
-		},
-	}
+    if e.Algo == AesGcm || e.Algo == Sm4Gcm {
+        return &format.EncryptionAlgorithm{
+            AES_GCM_V1: &format.AesGcmV1{
+                AadPrefix:       e.Aad.AadPrefix,
+                AadFileUnique:   e.Aad.AadFileUnique,
+                SupplyAadPrefix: &e.Aad.SupplyAadPrefix,
+            },
+        }
+    }
+    return &format.EncryptionAlgorithm{
+        AES_GCM_CTR_V1: &format.AesGcmCtrV1{
+            AadPrefix:       e.Aad.AadPrefix,
+            AadFileUnique:   e.Aad.AadFileUnique,
+            SupplyAadPrefix: &e.Aad.SupplyAadPrefix,
+        },
+    }
 }
 
 // AlgorithmFromThrift converts the thrift object to the Algorithm struct for easier usage.
@@ -641,10 +646,21 @@ func WithAadPrefix(aadPrefix string) EncryptOption {
 // DisableAadPrefixStorage will set the properties to not store the AadPrefix in the file. If this isn't called
 // and the AadPrefix is set, then it will be stored. This needs to in the options *after* WithAadPrefix to have an effect.
 func DisableAadPrefixStorage() EncryptOption {
-	return func(cfg *configEncrypt) {
-		cfg.storeAadPrefixInFile = false
-	}
+    return func(cfg *configEncrypt) {
+        cfg.storeAadPrefixInFile = false
+    }
 }
+
+// WithSm4Decryption selects SM4 as the block cipher for decryption.
+// The mode (GCM/CTR) is still determined by file metadata.
+func WithSm4Decryption() FileDecryptionOption {
+    return func(cfg *fileDecryptConfig) {
+        cfg.useSm4 = true
+    }
+}
+
+// UseSm4 indicates whether decryption should use SM4 as the block cipher.
+func (fd *FileDecryptionProperties) UseSm4() bool { return fd.useSm4 }
 
 // WithEncryptedColumns sets the map of columns and their properties (keys etc.) If not called, then all columns will
 // be encrypted with the footer key. If called, then columns not in the map will be left unencrypted.
